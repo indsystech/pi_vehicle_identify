@@ -1,0 +1,148 @@
+# =====================================================================
+#  ANPR Dock Service - configuration
+#  Edit camera IPs / credentials / trigger mode below, then:
+#     sudo systemctl restart anpr
+#  ROI rectangles can also be drawn in the browser at  http://<pi-ip>:8080/calibrate
+# =====================================================================
+
+site:
+  name: "Dock ANPR - Pi 01"        # shown in dashboard header and webhook payload
+  device_id: "anpr-pi-01"
+
+server:
+  host: "0.0.0.0"
+  port: 8080
+  # If set, /api/sensor/* (ESP32 webhook) requires header  X-API-Key: <token>  or ?token=<token>
+  api_token: ""
+  max_rss_mb: 680                  # watchdog: process restarts (via systemd) if RAM stays above this
+
+logging:
+  level: "INFO"                    # DEBUG | INFO | WARNING
+
+# ---------------------------------------------------------------------
+#  Dock bays (exactly the bays this Pi serves - normally 2)
+# ---------------------------------------------------------------------
+bays:
+  - id: 1
+    name: "Dock Bay 1"
+    camera:
+      type: "hikvision"            # hikvision | mock (mock = replay a local JPEG for bench testing)
+      ip: "192.168.1.64"
+      username: "admin"
+      password: "CHANGE_ME"
+      http_port: 80
+      rtsp_port: 554
+      channel: 101                 # 101 = main stream (2560x1440)
+      timeout_s: 4.0
+      rtsp_fallback: true          # open RTSP only when ISAPI snapshot fails
+      mock_image: "samples/bay1.jpg"
+    # Region of Interest in ORIGINAL image pixels (2560x1440).
+    # roi: [x1, y1, x2, y2]  or  roi_polygon: [[x,y], [x,y], ...]   (null = full frame)
+    roi: null
+    roi_polygon: null
+    sensor:
+      mode: "manual"               # manual (no sensor, use Start Processing button) | gpio | ultrasonic | webhook | mqtt | simulated
+      gpio_pin: 17                 # BCM numbering (physical pin 11)
+      pull_up: true                # optocoupler pulls the pin LOW when vehicle present
+      # ultrasonic mode (HC-SR04 / JSN-SR04T via level shifter):
+      trigger_pin: 23
+      echo_pin: 24
+      present_below_m: 1.5         # vehicle present when distance < this
+      # mqtt mode: payload "1"/"0", "true"/"false", "ON"/"OFF" or JSON {"present": true}
+      mqtt_topic: "dock/bay1/presence"
+
+  - id: 2
+    name: "Dock Bay 2"
+    camera:
+      type: "hikvision"
+      ip: "192.168.1.65"
+      username: "admin"
+      password: "CHANGE_ME"
+      http_port: 80
+      rtsp_port: 554
+      channel: 101
+      timeout_s: 4.0
+      rtsp_fallback: true
+      mock_image: "samples/bay2.jpg"
+    roi: null
+    roi_polygon: null
+    sensor:
+      mode: "manual"
+      gpio_pin: 27                 # BCM 27 (physical pin 13)
+      pull_up: true
+      trigger_pin: 5
+      echo_pin: 6
+      present_below_m: 1.5
+      mqtt_topic: "dock/bay2/presence"
+
+# ---------------------------------------------------------------------
+#  Presence state machine
+# ---------------------------------------------------------------------
+state_machine:
+  debounce_s: 3.0                  # EMPTY -> DEBOUNCING -> CAPTURING after N s continuous presence
+  depart_s: 10.0                   # OCCUPIED_LOCKED -> DEPARTING -> EMPTY after M s continuous clear
+  tick_s: 0.1                      # sensor polling interval
+  webhook_sensor_timeout_s: 0      # >0: treat webhook/mqtt sensor as clear if no update for this long
+
+mqtt:
+  host: "127.0.0.1"
+  port: 1883
+  username: ""
+  password: ""
+  client_id: "anpr-pi-01"
+
+# ---------------------------------------------------------------------
+#  Capture
+# ---------------------------------------------------------------------
+capture:
+  burst_count: 3
+  burst_interval_s: 0.5
+  queue_max: 8
+
+# ---------------------------------------------------------------------
+#  Vision pipeline (ONNX Runtime, CPU)
+# ---------------------------------------------------------------------
+vision:
+  threads: 2                       # ORT threads: 2 leaves CPU for the kiosk/browser (3 if Pi is dedicated)
+  vehicle_model: "models/yolov8n.onnx"
+  vehicle_imgsz: 640
+  vehicle_conf: 0.35
+  vehicle_classes: {2: "Car", 3: "Motorcycle", 5: "Bus", 7: "Truck"}   # COCO ids
+  plate_model: "models/plate_detector.onnx"
+  plate_imgsz: 640
+  plate_conf: 0.30
+  plate_pad: 0.08                  # expand plate box by 8% before OCR
+  ocr_min_conf: 0.50
+  ir_saturation_std: 6.0           # S-channel std below this -> IR night (greyscale) image
+  ir_saturation_mean: 12.0
+
+plate:
+  allow_invalid: true              # report best raw text even if it fails Indian regex (flagged)
+  min_length: 6
+
+# ---------------------------------------------------------------------
+#  Storage, dashboard history & RAM-disk buffer
+# ---------------------------------------------------------------------
+storage:
+  db_path: "data/anpr_logs.db"     # small SQLite on SD card (history + webhook retry queue)
+  history_limit: 100               # detections kept for the dashboard
+  buffer_dir: "/tmp/anpr_buffer"   # tmpfs RAM disk (setup.sh mounts it, 64 MB)
+  max_file_age_s: 3600             # delete snapshots older than 1 h
+  max_buffer_mb: 20                # hard cap for the whole buffer
+  thumbnails_keep: 50              # rolling 400 px thumbnails
+  thumbnail_width: 400
+  snapshot_max_width: 1920         # annotated snapshot is downscaled to this width
+  jpeg_quality: 82
+  cleanup_interval_s: 300
+
+# ---------------------------------------------------------------------
+#  Backend webhook (HTTP POST JSON) with offline SQLite retry queue
+# ---------------------------------------------------------------------
+webhook:
+  enabled: false
+  url: "http://192.168.1.10:8000/api/anpr/events"
+  auth_header: ""                  # e.g. "Bearer abc123" (sent as Authorization header)
+  timeout_s: 5
+  snapshot_mode: "path"            # path | base64 | none
+  max_retry_backoff_s: 300
+  outbox_max_rows: 5000

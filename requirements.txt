@@ -1,0 +1,21 @@
+# ANPR Dock Service - runtime dependencies (Raspberry Pi 4B, 64-bit Raspberry Pi OS)
+# NOTE: gpiozero + lgpio come from apt (python3-gpiozero python3-lgpio) and are
+# visible because setup.sh creates the venv with --system-site-packages.
+
+numpy>=1.24,<3
+opencv-python-headless>=4.8
+onnxruntime>=1.17
+requests>=2.31
+ruamel.yaml>=0.18          # round-trip YAML (keeps comments when ROI is saved)
+fastapi>=0.110
+uvicorn>=0.29              # plain uvicorn (no [standard] extras -> lower RAM)
+psutil>=5.9
+
+# PaddleOCR models via ONNX Runtime.
+# rapidocr_onnxruntime ships wheels up to Python 3.12 (Bookworm = 3.11);
+# on newer Python (Trixie = 3.13) the successor package "rapidocr" is used.
+rapidocr_onnxruntime>=1.3.24; python_version < "3.13"
+rapidocr>=2.0; python_version >= "3.13"
+
+# Optional: MQTT trigger mode for ESP32 sensors
+paho-mqtt>=1.6

@@ -1,0 +1,40 @@
+[Unit]
+Description=ANPR Dock Service (vehicle + licence plate recognition)
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/tmp/anpr_buffer
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+SupplementaryGroups=gpio video
+WorkingDirectory=__DIR__
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# glibc: fewer malloc arenas -> much lower RSS with many threads
+Environment=MALLOC_ARENA_MAX=2
+Environment=OMP_NUM_THREADS=2
+# lgpio writes notify pipes into the CWD; keep them off the SD card
+Environment=LG_WD=/tmp
+ExecStart=__DIR__/venv/bin/python __DIR__/main.py --config __DIR__/config.yaml
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+# Share the Pi politely with a kiosk/browser: lower CPU + IO priority than the desktop session
+Nice=5
+CPUWeight=50
+IOWeight=50
+# cgroup memory limits (active when the kernel has cgroup_enable=memory, see setup.sh)
+MemoryHigh=700M
+MemoryMax=800M
+MemorySwapMax=200M
+# hardening
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

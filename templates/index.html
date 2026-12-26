@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dock ANPR</title>
+<style>
+  :root{
+    --bg:#f3f4f6; --panel:#fff; --ink:#111827; --muted:#6b7280; --line:#e5e7eb;
+    --accent:#1d4ed8; --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --info:#0369a1;
+    --radius:10px; --shadow:0 1px 2px rgba(0,0,0,.06),0 1px 8px rgba(0,0,0,.04);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  header{display:flex;align-items:center;gap:16px;padding:10px 20px;background:#0f172a;color:#e5e7eb;flex-wrap:wrap}
+  header h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.2px}
+  header nav{display:flex;gap:4px}
+  header nav a{color:#cbd5e1;text-decoration:none;padding:6px 12px;border-radius:6px}
+  header nav a.active,header nav a:hover{background:#1e293b;color:#fff}
+  #sys{margin-left:auto;display:flex;gap:14px;font-size:12px;color:#94a3b8;flex-wrap:wrap}
+  #sys b{color:#e2e8f0;font-weight:500}
+  main{max-width:1280px;margin:0 auto;padding:18px 20px 40px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:16px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px}
+  .card h2{margin:0;font-size:15px;font-weight:600}
+  .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .spacer{flex:1}
+  .state{font-size:11px;font-weight:700;letter-spacing:.5px;padding:3px 9px;border-radius:999px;color:#fff;background:var(--muted)}
+  .st-EMPTY{background:#64748b}.st-DEBOUNCING{background:var(--warn)}.st-CAPTURING{background:var(--info)}
+  .st-OCCUPIED_LOCKED{background:var(--ok)}.st-DEPARTING{background:#7c3aed}
+  .bay-body{display:grid;grid-template-columns:1fr 150px;gap:14px;margin-top:14px;align-items:start}
+  .plate{display:inline-flex;align-items:stretch;border:2px solid #111;border-radius:6px;background:#fff;overflow:hidden;
+         font:700 26px/1 "DejaVu Sans Mono",Consolas,"Courier New",monospace;letter-spacing:1px;min-height:44px}
+  .plate .ind{background:#1e3a8a;color:#fff;font:700 9px/1 system-ui,sans-serif;display:flex;align-items:flex-end;
+              padding:3px 4px;letter-spacing:.5px}
+  .plate .txt{padding:8px 12px;white-space:nowrap}
+  .plate.none .txt{color:#9ca3af;font-size:18px;letter-spacing:0}
+  .plate.small{font-size:15px;min-height:0;border-width:1.5px}
+  .plate.small .txt{padding:3px 7px}.plate.small .ind{font-size:7px;padding:2px 3px}
+  .plate.invalid{border-color:var(--warn)}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:12px 0 0;font-size:13px}
+  dt{color:var(--muted)} dd{margin:0}
+  .swatch{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid rgba(0,0,0,.25);vertical-align:-1px;margin-right:5px}
+  .badge{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;background:#f1f5f9;border:1px solid var(--line);font-size:12px;white-space:nowrap}
+  .thumb{width:150px;height:96px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:#e5e7eb;cursor:zoom-in;display:block}
+  .thumb.missing{cursor:default;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px}
+  button,.btn{font:inherit;font-size:13px;border:1px solid var(--line);background:#fff;color:var(--ink);padding:7px 12px;border-radius:7px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  button:hover,.btn:hover{border-color:#9ca3af}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover{background:#1e40af}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  .actions{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap}
+  .err{color:var(--bad);font-size:12px;margin-top:8px;word-break:break-word}
+  .muted{color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:#cbd5e1}
+  .dot.on{background:var(--ok)}
+  h3.section{font-size:15px;margin:26px 0 10px;font-weight:600}
+  .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+  input[type=search],select{font:inherit;font-size:13px;padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:#fff}
+  input[type=search]{min-width:240px}
+  .tablewrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:middle}
+  th{background:#f9fafb;font-weight:600;color:#374151;position:sticky;top:0}
+  tr:last-child td{border-bottom:0}
+  td img{height:40px;border-radius:4px;border:1px solid var(--line);cursor:zoom-in;vertical-align:middle;background:#eee}
+  td img.pl{height:30px}
+  .conf{font-variant-numeric:tabular-nums}
+  .conf.lo{color:var(--bad)}.conf.mid{color:var(--warn)}.conf.hi{color:var(--ok)}
+  .empty{padding:30px;text-align:center;color:var(--muted)}
+  /* modal */
+  #modal{position:fixed;inset:0;background:rgba(15,23,42,.8);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+  #modal.open{display:flex}
+  #modal .box{background:#fff;border-radius:10px;max-width:min(1400px,96vw);max-height:94vh;overflow:auto;padding:14px}
+  #modal img{max-width:100%;max-height:72vh;display:block;margin:0 auto;border-radius:6px}
+  #modal .meta{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px}
+  /* calibration */
+  #calib .stage{position:relative;display:inline-block;max-width:100%;user-select:none;touch-action:none;background:#111;border-radius:8px;overflow:hidden;min-height:200px;min-width:320px}
+  #calib .stage img{display:block;max-width:100%;height:auto}
+  #calib canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+  #calib .hint{font-size:13px;color:var(--muted);margin:8px 0}
+  code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-size:12px}
+  .toast{position:fixed;right:18px;bottom:18px;background:#111827;color:#fff;padding:10px 14px;border-radius:8px;font-size:13px;opacity:0;transform:translateY(8px);transition:.2s;z-index:60;max-width:420px}
+  .toast.show{opacity:1;transform:none}
+  .toast.bad{background:var(--bad)}
+  @media (max-width:520px){.bay-body{grid-template-columns:1fr}.thumb{width:100%;height:160px}.plate{font-size:22px}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="site">Dock ANPR</h1>
+  <nav>
+    <a href="/" data-view="dash">Dashboard</a>
+    <a href="/calibrate" data-view="calib">ROI Calibration</a>
+  </nav>
+  <div id="sys"></div>
+</header>
+
+<main>
+  <!-- ======================= DASHBOARD ======================= -->
+  <section id="dash" hidden>
+    <div class="toolbar" style="margin-bottom:14px">
+      <span class="muted">Capture 3 frames from the camera, then detect the vehicle, read the plate and classify the colour.</span>
+      <span class="spacer"></span>
+      <button class="primary" id="processAll">&#9654; Process Both Bays</button>
+    </div>
+    <div class="grid" id="bays"></div>
+
+    <h3 class="section">Detection history</h3>
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="Search plate, type or colour…">
+      <select id="bayFilter"><option value="">All bays</option></select>
+      <span class="spacer"></span>
+      <span class="muted" id="histCount"></span>
+      <a class="btn" href="/api/export/csv" download>&#8681; Export CSV</a>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>Timestamp</th><th>Dock Bay</th><th>Plate Number</th><th>Confidence</th>
+          <th>Vehicle Type</th><th>Vehicle Color</th><th>Plate</th><th>Snapshot</th><th>Trigger</th>
+        </tr></thead>
+        <tbody id="hist"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ======================= CALIBRATION ======================= -->
+  <section id="calib" hidden>
+    <div class="card">
+      <div class="row">
+        <h2>Region of Interest calibration</h2>
+        <span class="spacer"></span>
+        <select id="calBay"></select>
+        <button id="calFetch" class="primary">Fetch live snapshot</button>
+      </div>
+      <p class="hint">Drag on the image to draw a rectangle around <b>this bay only</b>. Pixels outside it are ignored by the
+        detector, so neighbouring bays are not read. Coordinates are saved in full camera resolution to
+        <code>config.yaml</code> and take effect on the next capture, with no restart needed.</p>
+      <div class="stage" id="stage"><img id="calImg" alt=""><canvas id="calCanvas"></canvas></div>
+      <div class="row" style="margin-top:12px">
+        <span>ROI: <code id="calCoords">not set</code></span>
+        <span class="muted" id="calRes"></span>
+        <span class="spacer"></span>
+        <button id="calClear">Clear ROI (full frame)</button>
+        <button id="calSave" class="primary" disabled>Save ROI</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="modal"><div class="box">
+  <img id="modalImg" alt="">
+  <div class="meta" id="modalMeta"></div>
+</div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const COLORS = {"White":"#ffffff","Silver/Grey":"#a8adb4","Black":"#111111","Red":"#c81e1e","Blue":"#1d4ed8",
+                "Yellow":"#facc15","Green":"#15803d","Brown":"#7c4a1e"};
+let bayList = [];
+
+function toast(msg, bad){
+  const t = $("#toast"); t.textContent = msg; t.className = "toast show" + (bad ? " bad" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = "toast", 3500);
+}
+async function api(url, opts){
+  const r = await fetch(url, opts);
+  if (!r.ok){ let m = r.status + " " + r.statusText; try{ m = (await r.json()).detail || m }catch(e){} throw new Error(m); }
+  return r;
+}
+function fmtTime(iso){
+  if (!iso) return "";
+  const d = new Date(iso); if (isNaN(d)) return iso;
+  return d.toLocaleString(undefined, {day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+}
+function ago(sec){
+  if (sec == null) return ""; sec = Math.round(sec);
+  if (sec < 60) return sec + "s"; if (sec < 3600) return Math.floor(sec/60) + "m " + (sec%60) + "s";
+  return Math.floor(sec/3600) + "h " + Math.floor(sec%3600/60) + "m";
+}
+function plateHTML(d, small){
+  const txt = d && (d.plate_formatted || d.plate);
+  if (!txt) return `<span class="plate none${small?" small":""}"><span class="txt">${small?"—":"No plate read"}</span></span>`;
+  return `<span class="plate${small?" small":""}${d.plate_valid===false?" invalid":""}" title="${d.plate_valid===false?"Did not match Indian plate format":"Valid Indian plate"}">`+
+         `<span class="ind">IND</span><span class="txt">${esc(txt)}</span></span>`;
+}
+function colorHTML(c){
+  if (!c) return "";
+  const sw = COLORS[c] ? `<span class="swatch" style="background:${COLORS[c]}"></span>` : "";
+  return `<span class="badge">${sw}${esc(c)}</span>`;
+}
+function confHTML(p){
+  const v = Number(p||0); const cls = v>=80?"hi":v>=55?"mid":"lo";
+  return `<span class="conf ${cls}">${v.toFixed(1)}%</span>`;
+}
+function openModal(src, meta){
+  if (!src) return;
+  $("#modalImg").src = src; $("#modalMeta").innerHTML = meta || ""; $("#modal").classList.add("open");
+}
+$("#modal").addEventListener("click", e => { if (e.target.id === "modal" || e.target.id === "modalImg") $("#modal").classList.remove("open"); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") $("#modal").classList.remove("open"); });
+
+/* ---------------------------------------------------------------- views */
+const view = location.pathname.startsWith("/calibrate") ? "calib" : "dash";
+document.querySelectorAll("header nav a").forEach(a => a.classList.toggle("active", a.dataset.view === view));
+$("#" + view).hidden = false;
+
+/* ----------------------------------------------------------- status poll */
+function renderSys(s){
+  const parts = [];
+  if (s.rss_mb != null) parts.push(`RAM <b>${s.rss_mb} MB</b>`);
+  if (s.mem_avail_mb != null) parts.push(`free <b>${s.mem_avail_mb} MB</b>`);
+  if (s.cpu_temp_c != null) parts.push(`CPU <b>${s.cpu_temp_c}°C</b>`);
+  parts.push(`queue <b>${s.queue}</b>`);
+  if (s.webhook_enabled) parts.push(`webhook backlog <b>${s.outbox}</b>`);
+  parts.push(`models <b>${s.models_ready ? "ready" : "loading…"}</b>`);
+  parts.push(`up <b>${ago(s.uptime_s)}</b>`);
+  $("#sys").innerHTML = parts.map(p => `<span>${p}</span>`).join("");
+}
+function bayCard(b){
+  const d = b.current || b.last_detection;
+  const isCurrent = !!b.current;
+  const thumb = d && d.thumb_url
+    ? `<img class="thumb" src="${esc(d.thumb_url)}" data-full="${esc(d.snapshot_url)}" alt="snapshot" onerror="this.outerHTML='<div class=&quot;thumb missing&quot;>image expired</div>'">`
+    : `<div class="thumb missing">no snapshot</div>`;
+  const busy = b.processing ? "Processing…" : b.queued ? "Queued…" : "Start Processing";
+  const canSim = ["simulated","webhook","mqtt"].includes(b.sensor_mode);
+  const err = [b.sensor_error, b.last_error].filter(Boolean).map(esc).join("<br>");
+  return `<div class="card" data-bay="${b.bay_id}">
+    <div class="row">
+      <h2>${esc(b.name)}</h2>
+      <span class="state st-${b.state}">${b.state.replace("_"," ")}</span>
+      <span class="spacer"></span>
+      ${b.sensor_mode==="manual" ? `<span class="muted">no sensor · manual mode</span>` :
+        `<span class="muted" title="sensor (${esc(b.sensor_mode)})"><span class="dot ${b.sensor_present?"on":""}"></span> sensor ${b.sensor_present?"active":"clear"}${b.distance_m!=null?" · "+b.distance_m+" m":""}</span>`}
+    </div>
+    <div class="bay-body">
+      <div>
+        <div class="muted" style="font-size:12px;margin-bottom:6px">${isCurrent ? "Parked vehicle" : d ? "Last detection" : "No vehicle detected yet"}</div>
+        ${plateHTML(d)}
+        <dl>
+          <dt>Type</dt><dd>${d ? esc(d.vehicle_type) : "—"}</dd>
+          <dt>Colour</dt><dd>${d ? colorHTML(d.vehicle_color) : "—"}</dd>
+          <dt>Confidence</dt><dd>${d ? confHTML(d.confidence_pct) : "—"}</dd>
+          <dt>Detected</dt><dd>${d ? esc(fmtTime(d.ts_iso)) : "—"}</dd>
+          <dt>State for</dt><dd>${ago(b.state_for_s)}</dd>
+          <dt>Camera</dt><dd>${esc(b.camera_ip)}${b.camera_type==="mock"?" (mock)":""}</dd>
+        </dl>
+      </div>
+      <div>${thumb}</div>
+    </div>
+    <div class="actions">
+      <button class="primary" data-act="trigger" ${b.processing||b.queued?"disabled":""}>&#9654; ${busy}</button>
+      ${canSim ? `<button data-act="sim" data-present="${b.sensor_present?0:1}">${b.sensor_present?"Simulate departure":"Simulate arrival"}</button>` : ""}
+    </div>
+    ${err ? `<div class="err">${err}</div>` : ""}
+  </div>`;
+}
+let lastJobs = -1;
+async function pollStatus(){
+  try{
+    const s = await (await api("/api/status")).json();
+    $("#site").textContent = s.site || "Dock ANPR";
+    document.title = s.site || "Dock ANPR";
+    renderSys(s.system);
+    bayList = s.bays;
+    if (view === "dash"){
+      $("#bays").innerHTML = s.bays.map(bayCard).join("");
+      if (lastJobs !== s.system.jobs_done){ lastJobs = s.system.jobs_done; loadHistory(); }
+    }
+    fillBaySelects();
+  }catch(e){ $("#sys").innerHTML = `<span style="color:#fca5a5">Disconnected: ${esc(e.message)}</span>`; }
+}
+$("#bays").addEventListener("click", async e => {
+  const img = e.target.closest("img.thumb");
+  if (img){ openModal(img.dataset.full || img.src); return; }
+  const btn = e.target.closest("button[data-act]"); if (!btn) return;
+  const bay = btn.closest("[data-bay]").dataset.bay;
+  btn.disabled = true;
+  try{
+    if (btn.dataset.act === "trigger"){
+      await api(`/api/trigger/${bay}`, {method:"POST"});
+      toast(`Bay ${bay}: capture queued`);
+    } else {
+      await api(`/api/sensor/${bay}?present=${btn.dataset.present}`, {method:"POST"});
+      toast(`Bay ${bay}: sensor ${btn.dataset.present==="1"?"active":"clear"} (simulated)`);
+    }
+  }catch(err){ toast(err.message, true); }
+  setTimeout(pollStatus, 300);
+});
+
+$("#processAll").addEventListener("click", async e => {
+  const btn = e.currentTarget; btn.disabled = true;
+  const res = await Promise.allSettled(bayList.map(b => api(`/api/trigger/${b.bay_id}`, {method:"POST"})));
+  const ok = res.filter(r => r.status === "fulfilled").length;
+  toast(ok ? `${ok} bay(s) queued - processed one after another` : "Already queued", !ok);
+  setTimeout(() => { btn.disabled = false; pollStatus(); }, 1500);
+});
+
+/* --------------------------------------------------------------- history */
+let histTimer;
+async function loadHistory(){
+  if (view !== "dash") return;
+  const q = encodeURIComponent($("#q").value.trim()), bay = $("#bayFilter").value;
+  try{
+    const {items} = await (await api(`/api/detections?limit=100&q=${q}${bay?"&bay="+bay:""}`)).json();
+    $("#histCount").textContent = items.length + " entries";
+    if (!items.length){ $("#hist").innerHTML = `<tr><td colspan="9" class="empty">No detections yet. Press “Start Processing” on a bay.</td></tr>`; return; }
+    $("#hist").innerHTML = items.map(r => `<tr>
+      <td>${esc(fmtTime(r.ts_iso))}</td>
+      <td>${esc(r.bay_name || ("Bay " + r.bay_id))}</td>
+      <td>${plateHTML(r, true)}</td>
+      <td>${confHTML(r.confidence_pct)}</td>
+      <td>${esc(r.vehicle_type)}</td>
+      <td>${colorHTML(r.vehicle_color)}</td>
+      <td>${r.plate_thumb_url ? `<img class="pl" src="${esc(r.plate_thumb_url)}" data-full="${esc(r.plate_img_url)}" data-id="${r.id}" alt="plate" onerror="this.replaceWith(document.createTextNode('—'))">` : "—"}</td>
+      <td>${r.thumb_url ? `<img src="${esc(r.thumb_url)}" data-full="${esc(r.snapshot_url)}" data-id="${r.id}" alt="snapshot" onerror="this.replaceWith(document.createTextNode('expired'))">` : "—"}</td>
+      <td class="muted">${esc(r.trigger)}</td></tr>`).join("");
+    window._hist = Object.fromEntries(items.map(r => [r.id, r]));
+  }catch(e){ $("#hist").innerHTML = `<tr><td colspan="9" class="empty">${esc(e.message)}</td></tr>`; }
+}
+$("#hist").addEventListener("click", e => {
+  const img = e.target.closest("img[data-full]"); if (!img) return;
+  const r = (window._hist || {})[img.dataset.id] || {};
+  const ex = r.extra || {};
+  openModal(r.snapshot_url || img.dataset.full,
+    `${plateHTML(r)} <span>${esc(r.bay_name)}</span> <span>${esc(fmtTime(r.ts_iso))}</span>
+     <span>${esc(r.vehicle_type)}</span> ${colorHTML(r.vehicle_color)} ${confHTML(r.confidence_pct)}
+     <span class="muted">votes ${esc(ex.votes||"")} · ${esc(ex.processing_ms||"")} ms · ${esc(ex.capture_source||"")}</span>
+     ${r.plate_img_url ? `<img src="${esc(r.plate_img_url)}" style="height:60px;margin:0" alt="plate crop">` : ""}`);
+});
+$("#q").addEventListener("input", () => { clearTimeout(histTimer); histTimer = setTimeout(loadHistory, 250); });
+$("#bayFilter").addEventListener("change", loadHistory);
+
+function fillBaySelects(){
+  for (const sel of [$("#bayFilter"), $("#calBay")]){
+    const have = [...sel.options].map(o => o.value);
+    for (const b of bayList){
+      if (!have.includes(String(b.bay_id))){
+        const o = document.createElement("option"); o.value = b.bay_id; o.textContent = b.name; sel.appendChild(o);
+      }
+    }
+  }
+}
+
+/* ----------------------------------------------------------- calibration */
+const cal = {origW:0, origH:0, roi:null, drag:null, rois:{}};
+const canvas = $("#calCanvas"), img = $("#calImg");
+async function loadRois(){
+  try{ const {bays} = await (await api("/api/config/roi")).json(); bays.forEach(b => cal.rois[b.bay_id] = b); }catch(e){}
+}
+function showCoords(){
+  $("#calCoords").textContent = cal.roi ? `[${cal.roi.map(Math.round).join(", ")}]` : "not set (full frame)";
+}
+function draw(){
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !cal.origW) return;
+  canvas.width = w; canvas.height = h;
+  const g = canvas.getContext("2d"), sx = w / cal.origW, sy = h / cal.origH;
+  g.clearRect(0,0,w,h);
+  const poly = (cal.rois[$("#calBay").value] || {}).roi_polygon;
+  if (poly && !cal.roi){
+    g.strokeStyle = "#f59e0b"; g.lineWidth = 2; g.beginPath();
+    poly.forEach(([x,y],i) => i ? g.lineTo(x*sx,y*sy) : g.moveTo(x*sx,y*sy)); g.closePath(); g.stroke();
+  }
+  if (!cal.roi) return;
+  const [x1,y1,x2,y2] = cal.roi;
+  g.fillStyle = "rgba(0,0,0,.45)";
+  g.fillRect(0,0,w,h); g.clearRect(x1*sx,y1*sy,(x2-x1)*sx,(y2-y1)*sy);
+  g.strokeStyle = "#facc15"; g.lineWidth = 2; g.setLineDash([8,5]);
+  g.strokeRect(x1*sx,y1*sy,(x2-x1)*sx,(y2-y1)*sy); g.setLineDash([]);
+  g.fillStyle = "#facc15"; g.font = "12px system-ui";
+  g.fillText(`${Math.round(x2-x1)} × ${Math.round(y2-y1)}`, x1*sx+6, y1*sy+16);
+}
+function toImg(e){
+  const r = canvas.getBoundingClientRect();
+  const x = Math.min(Math.max(e.clientX - r.left, 0), r.width), y = Math.min(Math.max(e.clientY - r.top, 0), r.height);
+  return [x * cal.origW / r.width, y * cal.origH / r.height];
+}
+canvas.addEventListener("pointerdown", e => {
+  if (!cal.origW) return; canvas.setPointerCapture(e.pointerId);
+  cal.drag = toImg(e); cal.roi = [...cal.drag, ...cal.drag]; draw();
+});
+canvas.addEventListener("pointermove", e => {
+  if (!cal.drag) return; const [x,y] = toImg(e), [x0,y0] = cal.drag;
+  cal.roi = [Math.min(x0,x), Math.min(y0,y), Math.max(x0,x), Math.max(y0,y)]; draw(); showCoords();
+});
+canvas.addEventListener("pointerup", () => {
+  if (!cal.drag) return; cal.drag = null;
+  if (cal.roi && (cal.roi[2]-cal.roi[0] < 32 || cal.roi[3]-cal.roi[1] < 32)) cal.roi = null;
+  draw(); showCoords(); $("#calSave").disabled = !cal.roi;
+});
+window.addEventListener("resize", draw);
+function selectCalBay(){
+  const r = cal.rois[$("#calBay").value];
+  cal.roi = r && r.roi ? [...r.roi] : null; showCoords(); draw(); $("#calSave").disabled = true;
+}
+$("#calBay").addEventListener("change", () => { img.removeAttribute("src"); cal.origW = 0; selectCalBay(); fetchPreview(); });
+async function fetchPreview(){
+  const bay = $("#calBay").value; if (!bay) return;
+  const btn = $("#calFetch"); btn.disabled = true; btn.textContent = "Fetching…";
+  try{
+    const r = await api(`/api/camera/${bay}/preview?width=1600`);
+    cal.origW = +r.headers.get("X-Orig-Width"); cal.origH = +r.headers.get("X-Orig-Height");
+    const blob = await r.blob();
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.onload = () => { draw(); };
+    img.src = URL.createObjectURL(blob);
+    $("#calRes").textContent = `camera ${cal.origW}×${cal.origH}`;
+  }catch(e){ toast("Snapshot failed: " + e.message, true); }
+  btn.disabled = false; btn.textContent = "Fetch live snapshot";
+}
+$("#calFetch").addEventListener("click", fetchPreview);
+async function saveRoi(roi){
+  const bay = +$("#calBay").value;
+  try{
+    const res = await (await api("/api/config/roi", {method:"POST", headers:{"Content-Type":"application/json"},
+                         body: JSON.stringify({bay_id: bay, roi, roi_polygon: null})})).json();
+    cal.rois[bay] = {...(cal.rois[bay]||{}), roi: res.roi, roi_polygon: null};
+    toast(roi ? `Bay ${bay}: ROI saved to config.yaml` : `Bay ${bay}: ROI cleared (full frame)`);
+    $("#calSave").disabled = true;
+  }catch(e){ toast("Save failed: " + e.message, true); }
+}
+$("#calSave").addEventListener("click", () => cal.roi && saveRoi(cal.roi.map(Math.round)));
+$("#calClear").addEventListener("click", () => { cal.roi = null; draw(); showCoords(); saveRoi(null); });
+
+/* ------------------------------------------------------------------ boot */
+(async () => {
+  await pollStatus();
+  setInterval(pollStatus, 2000);
+  if (view === "dash"){ loadHistory(); setInterval(loadHistory, 15000); }
+  if (view === "calib"){ await loadRois(); selectCalBay(); fetchPreview(); }
+})();
+</script>
+</body>
+</html>
