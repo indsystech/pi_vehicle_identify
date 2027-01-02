@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedSeq
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
 BASE_DIR = Path(__file__).resolve().parent
 _yaml = YAML()
@@ -59,6 +59,27 @@ def _flow_seq(items) -> CommentedSeq:
 def save_roi(path: str | os.PathLike, cfg: Any, bay_id: int,
              roi: list[int] | None, polygon: list[list[int]] | None) -> None:
     """Update ROI of one bay in the in-memory config AND atomically on disk."""
+    def apply(b: Any) -> None:
+        b["roi"] = _flow_seq([int(v) for v in roi]) if roi else None
+        b["roi_polygon"] = (
+            _flow_seq([_flow_seq([int(x), int(y)]) for x, y in polygon])
+            if polygon else None
+        )
+    _update_bay(path, cfg, bay_id, apply)
+
+
+def save_auto_process(path: str | os.PathLike, cfg: Any, bay_id: int, enabled: bool, source: str) -> None:
+    """Persist the dashboard's Auto Process toggle / motion source for one bay."""
+    def apply(b: Any) -> None:
+        ap = b.get("auto_process")
+        if ap is None:
+            ap = b["auto_process"] = CommentedMap()
+        ap["enabled"] = bool(enabled)
+        ap["source"] = str(source)
+    _update_bay(path, cfg, bay_id, apply)
+
+
+def _update_bay(path: str | os.PathLike, cfg: Any, bay_id: int, apply) -> None:
     with _lock:
         # Re-read from disk so manual edits made meanwhile are not lost.
         with open(path, "r", encoding="utf-8") as f:
@@ -66,11 +87,7 @@ def save_roi(path: str | os.PathLike, cfg: Any, bay_id: int,
         for target in (disk, cfg):
             for b in target["bays"]:
                 if int(b["id"]) == int(bay_id):
-                    b["roi"] = _flow_seq([int(v) for v in roi]) if roi else None
-                    b["roi_polygon"] = (
-                        _flow_seq([_flow_seq([int(x), int(y)]) for x, y in polygon])
-                        if polygon else None
-                    )
+                    apply(b)
                     break
             else:
                 raise KeyError(f"bay {bay_id} not found")

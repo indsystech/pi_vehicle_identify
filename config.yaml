@@ -27,14 +27,16 @@ bays:
     name: "Dock Bay 1"
     camera:
       type: "hikvision"            # hikvision | mock (mock = replay a local JPEG for bench testing)
-      ip: "192.168.1.64"
+      # Prama OT-NC323P1 (2 MP). RTSP auth must be digest/MD5 (OpenCV can't do SHA-256).
+      ip: "172.16.16.221"
       username: "admin"
-      password: "CHANGE_ME"
+      password: "Indsys@2026"
       http_port: 80
       rtsp_port: 554
-      channel: 101                 # 101 = main stream (2560x1440)
+      channel: 101                 # 101 = main stream (1920x1080 on this camera)
       timeout_s: 4.0
-      rtsp_fallback: true          # open RTSP only when ISAPI snapshot fails
+      capture_mode: "rtsp"         # auto (ISAPI, RTSP fallback) | rtsp (ISAPI is off on this camera)
+      rtsp_fallback: true          # open RTSP only when ISAPI snapshot fails (auto mode)
       mock_image: "samples/bay1.jpg"
     # Region of Interest in ORIGINAL image pixels (2560x1440).
     # roi: [x1, y1, x2, y2]  or  roi_polygon: [[x,y], [x,y], ...]   (null = full frame)
@@ -50,6 +52,19 @@ bays:
       present_below_m: 1.5         # vehicle present when distance < this
       # mqtt mode: payload "1"/"0", "true"/"false", "ON"/"OFF" or JSON {"present": true}
       mqtt_topic: "dock/bay1/presence"
+    # Auto Process: capture + process automatically when movement is seen (toggle on the dashboard).
+    auto_process:
+      enabled: false               # switched from the dashboard; saved here
+      source: "pi"                 # pi (Pi watches the sub-stream inside the ROI) | camera (camera's own motion detection via ISAPI)
+      trigger_on: "start"          # start = capture once movement is confirmed | stop = capture when movement ends (vehicle at rest)
+      settle_s: 1.0                # movement must last this long to count
+      quiet_s: 3.0                 # episode ends after this long without movement
+      cooldown_s: 30.0             # at most one auto capture per this many seconds
+      pi_channel: 102              # sub-stream used for Pi motion detection (640x360)
+      pi_analyze_fps: 5.0
+      pi_pixel_threshold: 25       # grey-level change per pixel (0-255)
+      pi_min_area: 0.02            # fraction of ROI that must change (0.02 = 2 %)
+      camera_scheme: "https"       # camera source: this camera redirects http -> https
 
   - id: 2
     name: "Dock Bay 2"

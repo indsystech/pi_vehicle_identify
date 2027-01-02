@@ -83,6 +83,19 @@
   .toast{position:fixed;right:18px;bottom:18px;background:#111827;color:#fff;padding:10px 14px;border-radius:8px;font-size:13px;opacity:0;transform:translateY(8px);transition:.2s;z-index:60;max-width:420px}
   .toast.show{opacity:1;transform:none}
   .toast.bad{background:var(--bad)}
+  /* auto process */
+  .auto{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
+  .switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;user-select:none}
+  .switch input{appearance:none;width:36px;height:20px;border-radius:999px;background:#cbd5e1;position:relative;cursor:pointer;margin:0;transition:.15s}
+  .switch input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+  .switch input:checked{background:var(--ok)} .switch input:checked::after{left:18px}
+  .switch input:disabled{opacity:.5;cursor:wait}
+  .auto select{padding:5px 8px}
+  .mdot{width:10px;height:10px;border-radius:50%;display:inline-block;background:#cbd5e1;vertical-align:-1px}
+  .mdot.live{background:#94a3b8}.mdot.moving{background:var(--warn);box-shadow:0 0 0 3px rgba(180,83,9,.2)}
+  .meter{display:inline-block;width:70px;height:6px;border-radius:3px;background:#e5e7eb;position:relative;overflow:hidden;vertical-align:middle}
+  .meter i{position:absolute;left:0;top:0;bottom:0;background:var(--warn)}
+  .meter b{position:absolute;top:-2px;bottom:-2px;width:2px;background:#111}
   @media (max-width:520px){.bay-body{grid-template-columns:1fr}.thumb{width:100%;height:160px}.plate{font-size:22px}}
 </style>
 </head>
@@ -229,13 +242,14 @@ function bayCard(b){
     : `<div class="thumb missing">no snapshot</div>`;
   const busy = b.processing ? "Processing…" : b.queued ? "Queued…" : "Start Processing";
   const canSim = ["simulated","webhook","mqtt"].includes(b.sensor_mode);
-  const err = [b.sensor_error, b.last_error].filter(Boolean).map(esc).join("<br>");
+  const err = [b.sensor_error, b.last_error, b.auto_error].filter(Boolean).map(esc).join("<br>");
   return `<div class="card" data-bay="${b.bay_id}">
     <div class="row">
       <h2>${esc(b.name)}</h2>
       <span class="state st-${b.state}">${b.state.replace("_"," ")}</span>
       <span class="spacer"></span>
-      ${b.sensor_mode==="manual" ? `<span class="muted">no sensor · manual mode</span>` :
+      ${b.auto_enabled ? `<span class="muted"><span class="mdot ${b.motion?"moving":b.auto_connected?"live":""}"></span> auto · ${b.motion?"movement":"watching"}</span>` :
+        b.sensor_mode==="manual" ? `<span class="muted">no sensor · manual mode</span>` :
         `<span class="muted" title="sensor (${esc(b.sensor_mode)})"><span class="dot ${b.sensor_present?"on":""}"></span> sensor ${b.sensor_present?"active":"clear"}${b.distance_m!=null?" · "+b.distance_m+" m":""}</span>`}
     </div>
     <div class="bay-body">
@@ -257,7 +271,28 @@ function bayCard(b){
       <button class="primary" data-act="trigger" ${b.processing||b.queued?"disabled":""}>&#9654; ${busy}</button>
       ${canSim ? `<button data-act="sim" data-present="${b.sensor_present?0:1}">${b.sensor_present?"Simulate departure":"Simulate arrival"}</button>` : ""}
     </div>
+    ${autoHTML(b)}
     ${err ? `<div class="err">${err}</div>` : ""}
+  </div>`;
+}
+function autoHTML(b){
+  const src = b.auto_source || "pi";
+  let live = `<span class="muted">Off: captures only when you press Start Processing</span>`;
+  if (b.auto_enabled){
+    const lvl = Math.min(1, (b.motion_level||0) / Math.max(0.001, (b.motion_threshold||0.02) * 2));
+    const meter = src === "pi" ? `<span class="meter" title="changed area ${(100*(b.motion_level||0)).toFixed(1)}% (trigger at ${(100*(b.motion_threshold||0)).toFixed(0)}%)"><i style="width:${(lvl*100).toFixed(0)}%"></i><b style="left:50%"></b></span>` : "";
+    const last = b.last_motion_trigger ? `last auto capture ${ago(Date.now()/1000 - b.last_motion_trigger)} ago` : "no auto capture yet";
+    live = `<span class="mdot ${b.motion?"moving":b.auto_connected?"live":""}"></span>
+      <span>${!b.auto_connected ? "connecting…" : b.motion ? "<b>Movement</b>" : "No movement"}</span> ${meter}
+      <span class="muted">· ${last} · ${b.motion_triggers||0} this session</span>`;
+  }
+  return `<div class="auto">
+    <label class="switch" title="Capture and process automatically when movement is detected"><input type="checkbox" data-auto ${b.auto_enabled?"checked":""}> Auto Process</label>
+    <select data-src title="Motion source">
+      <option value="pi" ${src==="pi"?"selected":""}>Pi motion detection</option>
+      <option value="camera" ${src==="camera"?"selected":""}>Camera motion detection</option>
+    </select>
+    ${live}
   </div>`;
 }
 let lastJobs = -1;
@@ -269,7 +304,9 @@ async function pollStatus(){
     renderSys(s.system);
     bayList = s.bays;
     if (view === "dash"){
-      $("#bays").innerHTML = s.bays.map(bayCard).join("");
+      const ae = document.activeElement;
+      if (!(ae && ae.tagName === "SELECT" && $("#bays").contains(ae)) && !autoBusy)
+        $("#bays").innerHTML = s.bays.map(bayCard).join("");
       if (lastJobs !== s.system.jobs_done){ lastJobs = s.system.jobs_done; loadHistory(); }
     }
     fillBaySelects();
@@ -291,6 +328,23 @@ $("#bays").addEventListener("click", async e => {
     }
   }catch(err){ toast(err.message, true); }
   setTimeout(pollStatus, 300);
+});
+
+let autoBusy = false;
+$("#bays").addEventListener("change", async e => {
+  const card = e.target.closest("[data-bay]"); if (!card) return;
+  if (!e.target.matches("[data-auto],[data-src]")) return;
+  const bay = card.dataset.bay;
+  const enabled = card.querySelector("[data-auto]").checked;
+  const source = card.querySelector("[data-src]").value;
+  const chk = card.querySelector("[data-auto]");
+  autoBusy = true; chk.disabled = true;
+  try{
+    await api(`/api/auto/${bay}`, {method:"POST", headers:{"Content-Type":"application/json"},
+                                   body: JSON.stringify({enabled, source})});
+    toast(`Bay ${bay}: Auto Process ${enabled ? "ON (" + (source==="pi" ? "Pi" : "camera") + " motion detection)" : "OFF"}`);
+  }catch(err){ toast(err.message, true); }
+  autoBusy = false; e.target.blur(); pollStatus();
 });
 
 $("#processAll").addEventListener("click", async e => {

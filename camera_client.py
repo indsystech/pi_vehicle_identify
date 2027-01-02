@@ -64,10 +64,14 @@ class CameraClient:
         self.channel = int(cfg.get("channel", 101))
         self.timeout = float(cfg.get("timeout_s", 4.0))
         self.rtsp_fallback = bool(cfg.get("rtsp_fallback", True))
+        # capture_mode: "auto" = ISAPI snapshot, RTSP fallback | "rtsp" = RTSP only
+        # (use "rtsp" for cameras without ISAPI, e.g. Prama firmware with ISAPI disabled)
+        self.rtsp_only = str(cfg.get("capture_mode", "auto")).lower() == "rtsp" and self.type != "mock"
         self._session: requests.Session | None = None
         self._lock = threading.Lock()   # one HTTP request at a time per camera
         self.last_ok: float = 0.0
         self.last_error: str = ""
+        self._main_size: tuple[int, int] | None = None   # (w, h) of the capture channel
 
     # ------------------------------------------------------------------ URLs
     @property
@@ -77,8 +81,24 @@ class CameraClient:
 
     @property
     def rtsp_url(self) -> str:
+        return self.rtsp_url_for(self.channel)
+
+    def rtsp_url_for(self, channel: int) -> str:
         u, p = quote(self.user, safe=""), quote(self.password, safe="")
-        return f"rtsp://{u}:{p}@{self.ip}:{self.rtsp_port}/Streaming/Channels/{self.channel}"
+        return f"rtsp://{u}:{p}@{self.ip}:{self.rtsp_port}/Streaming/Channels/{int(channel)}"
+
+    def main_size(self) -> tuple[int, int] | None:
+        """(width, height) of captured frames - ROI coordinates are in this space."""
+        if self._main_size is None and self.type != "mock":
+            cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
+            try:
+                if cap.isOpened():
+                    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    if w and h:
+                        self._main_size = (w, h)
+            finally:
+                cap.release()
+        return self._main_size
 
     def _sess(self) -> requests.Session:
         if self._session is None:
@@ -117,6 +137,14 @@ class CameraClient:
 
     def capture_burst(self, count: int = 3, interval_s: float = 0.5) -> CaptureResult:
         """Capture `count` frames spaced `interval_s` apart (ISAPI, RTSP fallback)."""
+        if self.rtsp_only:
+            rtsp_frames = self._rtsp_burst(count, interval_s)
+            if rtsp_frames:
+                self.last_error = ""
+                return CaptureResult(rtsp_frames, "rtsp")
+            self.last_error = "RTSP capture failed"
+            return CaptureResult([], "none", self.last_error)
+
         frames: list[Frame] = []
         err = ""
         t0 = time.monotonic()
@@ -146,7 +174,7 @@ class CameraClient:
         return CaptureResult([], "none", err)
 
     def _rtsp_burst(self, count: int, interval_s: float) -> list[np.ndarray]:
-        log.info("Bay %s: opening RTSP fallback %s", self.bay_id,
+        log.info("Bay %s: opening RTSP %s", self.bay_id,
                  self.rtsp_url.replace(quote(self.password, safe=""), "****"))
         cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
         frames: list[np.ndarray] = []
@@ -170,14 +198,14 @@ class CameraClient:
                         next_t = time.monotonic() + interval_s
             if frames:
                 self.last_ok = time.time()
+                self._main_size = (frames[0].shape[1], frames[0].shape[0])
             return frames
         finally:
             cap.release()        # never keep the RTSP session open
 
-    def preview_jpeg(self, max_width: int = 1280, quality: int = 80) -> tuple[bytes, int, int]:
-        """Single snapshot downscaled for the browser. Returns (jpeg, orig_w, orig_h)."""
+    def _preview_isapi_or_fallback(self) -> np.ndarray | None:
         try:
-            img = decode_frame(self.snapshot_jpeg())
+            return decode_frame(self.snapshot_jpeg())
         except Exception as e:  # noqa: BLE001
             if not (self.rtsp_fallback and self.type != "mock"):
                 raise
@@ -185,7 +213,17 @@ class CameraClient:
             got = self._rtsp_burst(1, 0.0)
             if not got:
                 raise RuntimeError(f"camera unreachable: {e}") from e
+            return got[0]
+
+    def preview_jpeg(self, max_width: int = 1280, quality: int = 80) -> tuple[bytes, int, int]:
+        """Single snapshot downscaled for the browser. Returns (jpeg, orig_w, orig_h)."""
+        if self.rtsp_only:
+            got = self._rtsp_burst(1, 0.0)
+            if not got:
+                raise RuntimeError("camera unreachable: RTSP capture failed")
             img = got[0]
+        else:
+            img = self._preview_isapi_or_fallback()
         if img is None:
             raise RuntimeError("could not decode snapshot")
         h, w = img.shape[:2]

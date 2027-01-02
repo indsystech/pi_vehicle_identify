@@ -12,6 +12,7 @@ Run:  python main.py --config config.yaml
 from __future__ import annotations
 
 import argparse
+import asyncio
 import gc
 import logging
 import os
@@ -29,7 +30,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from camera_client import CameraClient
-from config_loader import BASE_DIR, load_config, save_roi
+from config_loader import BASE_DIR, load_config, save_auto_process, save_roi
+from motion_detector import SOURCES as MOTION_SOURCES, MotionMonitor
 from sensor_manager import SensorManager, parse_presence
 from storage_sync import Storage, lan_ip
 from vision_pipeline import VisionPipeline
@@ -56,6 +58,8 @@ class AnprService:
                                        self.cfg.get("plate") or {})
         self.sensors = SensorManager(self.cfg, on_capture=self.enqueue,
                                      on_departure=self.storage.departure_event)
+        self.motion = {int(b["id"]): MotionMonitor(int(b["id"]), b, self.cameras[int(b["id"])], self.enqueue)
+                       for b in self.cfg["bays"]}
         self.busy: Optional[dict] = None
         self.last_error: dict[int, str] = {}
         self.jobs_done = 0
@@ -75,6 +79,8 @@ class AnprService:
         self._worker = threading.Thread(target=self._work_loop, name="anpr-worker", daemon=True)
         self._worker.start()
         self.sensors.start()
+        for m in self.motion.values():
+            m.start()                 # no-op unless auto_process.enabled
         threading.Thread(target=self._memory_guard, name="mem-guard", daemon=True).start()
         log.info("Service started - dashboard at http://%s:%s/", lan_ip(),
                  (self.cfg.get("server") or {}).get("port", 8080))
@@ -82,6 +88,8 @@ class AnprService:
     def stop(self) -> None:
         log.info("Stopping service")
         self._stop.set()
+        for m in self.motion.values():
+            m.stop()
         self.sensors.stop()
         if self._worker:
             self._worker.join(timeout=10)
@@ -191,6 +199,7 @@ class AnprService:
             b["last_error"] = self.last_error.get(b["bay_id"], "") or cam.last_error
             b["queued"] = any(k[0] == b["bay_id"] for k in self._queued)
             b["processing"] = bool(self.busy and self.busy["bay_id"] == b["bay_id"])
+            b.update(self.motion[b["bay_id"]].status())
         return {
             "site": (self.cfg.get("site") or {}).get("name", "ANPR"),
             "time": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -267,6 +276,23 @@ def create_app(svc: AnprService) -> FastAPI:
     @app.get("/api/status")
     def status():
         return svc.status()
+
+    @app.post("/api/auto/{bay_id}")
+    async def set_auto(bay_id: int, request: Request):
+        """Auto Process toggle: JSON {"enabled": bool, "source": "pi"|"camera"}."""
+        check_bay(bay_id)
+        try:
+            body = await request.json()
+            enabled = bool(body["enabled"])
+        except Exception:  # noqa: BLE001
+            raise HTTPException(400, 'JSON body {"enabled": true|false, "source": "pi"|"camera"} required')
+        mon = svc.motion[bay_id]
+        source = str(body.get("source") or mon.source).lower()
+        if source not in MOTION_SOURCES:
+            raise HTTPException(400, f"source must be one of {list(MOTION_SOURCES)}")
+        await asyncio.to_thread(mon.configure, enabled, source)
+        save_auto_process(svc.config_path, svc.cfg, bay_id, enabled, source)
+        return {"ok": True, "bay_id": bay_id, **mon.status()}
 
     @app.post("/api/trigger/{bay_id}")
     def trigger(bay_id: int):
