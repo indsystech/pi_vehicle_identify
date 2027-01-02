@@ -5,11 +5,11 @@ Two selectable motion sources per bay (config `auto_process.source`, or the dash
   pi      The Pi watches the camera's low-resolution sub-stream (default channel 102,
           640x360) and detects movement itself by background subtraction, only inside
           the bay's ROI. No camera configuration needed; costs some CPU while enabled.
-  camera  The camera's own motion detection (VMD). The Pi listens on the ISAPI event
-          stream  /ISAPI/Event/notification/alertStream. Requires, in the camera web UI:
-          ISAPI enabled (Network > Advanced Settings > Integration Protocol) and
-          Event > Motion Detection enabled with 'Notify Surveillance Center' linkage.
-          Motion zones/sensitivity are set in the camera, not here.
+  camera  The camera's own motion detection, received over ONVIF (PullPoint events:
+          RuleEngine/CellMotionDetector/Motion and VideoSource/MotionAlarm). Requires, in
+          the camera web UI: Network > Advanced Settings > ONVIF enabled (Digest) with an
+          ONVIF user, and Event > Motion Detection enabled. Zones/sensitivity are set in
+          the camera, not here.
 
 Both sources feed the same trigger logic:
   * movement must last `settle_s` before it counts (ignores single-frame noise),
@@ -25,6 +25,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from typing import Any, Callable, Optional
 
 import cv2
@@ -48,8 +49,9 @@ DEFAULTS = {
     "pi_pixel_threshold": 25,    # grey-level change that counts as a changed pixel
     "pi_min_area": 0.02,         # fraction of ROI pixels that must change (0.02 = 2 %)
     # camera source
-    "camera_scheme": "https",    # this camera redirects http -> https
-    "camera_hold_s": 2.0,        # VMD 'active' events arrive ~1/s while motion lasts
+    "onvif_scheme": "http",
+    "onvif_username": "",        # ONVIF user (separate from the web login on Prama/Hikvision); empty = camera login
+    "onvif_password": "",
 }
 ANALYZE_WIDTH = 320
 
@@ -71,7 +73,7 @@ class MotionMonitor:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
-        self._resp: Optional[requests.Response] = None
+        self._resp: Any = None                # open HTTP session of the camera source
 
         # live state
         self.raw_motion_until = 0.0
@@ -111,7 +113,7 @@ class MotionMonitor:
             resp = self._resp
             if resp is not None:
                 try:
-                    resp.close()          # unblocks the camera event-stream read
+                    resp.close()          # drops the camera (ONVIF) connection
                 except Exception:  # noqa: BLE001
                     pass
             threads, self._threads = self._threads, []
@@ -266,64 +268,95 @@ class MotionMonitor:
                 self.level = 0.0
             stop.wait(5)
 
-    # --------------------------------------------------- source: camera VMD
-    _ALERT_RE = re.compile(r"<EventNotificationAlert\b.*?</EventNotificationAlert>", re.S)
+    # ------------------------------------------------- source: camera (ONVIF)
+    _MSG_RE = re.compile(r"<(?:\w+:)?NotificationMessage\b.*?</(?:\w+:)?NotificationMessage>", re.S)
+    _TOPIC_RE = re.compile(r"<(?:\w+:)?Topic\b[^>]*>\s*([^<]+?)\s*<")
+    _ADDR_RE = re.compile(r"<(?:\w+:)?SubscriptionReference>.*?<(?:\w+:)?Address>\s*([^<]+?)\s*<", re.S)
 
-    @staticmethod
-    def _field(block: str, name: str) -> str:
-        m = re.search(rf"<{name}>\s*([^<]*?)\s*</{name}>", block) or \
-            re.search(rf'"{name}"\s*:\s*"([^"]*)"', block)
-        return m.group(1).strip().lower() if m else ""
+    def _soap(self, sess: requests.Session, url: str, action: str, body: str, timeout: float) -> str:
+        env = ('<?xml version="1.0" encoding="UTF-8"?>'
+               '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+               'xmlns:wsa="http://www.w3.org/2005/08/addressing" '
+               'xmlns:tev="http://www.onvif.org/ver10/events/wsdl" '
+               'xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">'
+               f'<s:Header><wsa:Action>{action}</wsa:Action>'
+               f'<wsa:MessageID>urn:uuid:{uuid.uuid4()}</wsa:MessageID><wsa:To>{url}</wsa:To></s:Header>'
+               f'<s:Body>{body}</s:Body></s:Envelope>')
+        r = sess.post(url, data=env, timeout=(5, timeout), verify=False,
+                      headers={"Content-Type": f'application/soap+xml; charset=utf-8; action="{action}"'})
+        if r.status_code == 401:
+            raise RuntimeError("camera rejected the ONVIF username/password")
+        if r.status_code == 404 and "ONVIF" in r.text:
+            raise RuntimeError("ONVIF is disabled on the camera (Network > Advanced Settings > ONVIF)")
+        if r.status_code != 200:
+            fault = re.search(r"<(?:\w+:)?Text[^>]*>([^<]+)<", r.text)
+            raise RuntimeError(f"ONVIF HTTP {r.status_code}{': ' + fault.group(1) if fault else ''}")
+        return r.text
 
     def _camera_loop(self, stop: threading.Event) -> None:
+        """ONVIF PullPoint subscription; motion = CellMotionDetector IsMotion / VideoSource MotionAlarm State."""
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        scheme = str(self.opts["camera_scheme"]).lower()
-        url = f"{scheme}://{self.camera.ip}/ISAPI/Event/notification/alertStream"
-        hold = float(self.opts["camera_hold_s"])
+        scheme = str(self.opts["onvif_scheme"]).lower()
+        events_url = f"{scheme}://{self.camera.ip}/onvif/Events"
+        user = str(self.opts.get("onvif_username") or self.camera.user)
+        pw = str(self.opts.get("onvif_password") or self.camera.password)
+        ev = "http://www.onvif.org/ver10/events/wsdl"
         while not stop.is_set():
             sess = requests.Session()
-            sess.auth = HTTPDigestAuth(self.camera.user, self.camera.password)
+            sess.auth = HTTPDigestAuth(user, pw)
+            self._resp = sess                 # stop() closes it to break a pending pull
+            sub = None
             try:
-                resp = sess.get(url, stream=True, timeout=(5, 90), verify=False)
-                self._resp = resp
-                if resp.status_code == 404:
-                    raise RuntimeError("camera event API (ISAPI) is off - enable it under Network > "
-                                       "Advanced Settings > Integration Protocol")
-                if resp.status_code == 401:
-                    raise RuntimeError("camera rejected username/password for event stream")
-                resp.raise_for_status()
+                txt = self._soap(sess, events_url, f"{ev}/EventPortType/CreatePullPointSubscriptionRequest",
+                                 "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT60S"
+                                 "</tev:InitialTerminationTime></tev:CreatePullPointSubscription>", 10)
+                m = self._ADDR_RE.search(txt)
+                if not m:
+                    raise RuntimeError("camera returned no ONVIF subscription address")
+                sub = m.group(1)
                 self.connected, self.error = True, ""
-                log.info("Bay %s: listening to camera motion events", self.bay_id)
-                buf = ""
-                for chunk in resp.iter_content(chunk_size=2048):
-                    if stop.is_set():
-                        break
-                    if not chunk:
-                        continue
-                    buf += chunk.decode("utf-8", "ignore")
-                    for m in self._ALERT_RE.finditer(buf):
-                        blk = m.group(0)
-                        etype, estate = self._field(blk, "eventType"), self._field(blk, "eventState")
-                        if etype in ("vmd", "motiondetection", "motion") and estate == "active":
-                            self.raw_motion_until = time.time() + hold
-                            self.level = 1.0
-                    end = buf.rfind("</EventNotificationAlert>")
-                    if end >= 0:
-                        buf = buf[end + len("</EventNotificationAlert>"):]
-                    if len(buf) > 65536:
-                        buf = buf[-8192:]
-                    if time.time() >= self.raw_motion_until:
-                        self.level = 0.0
-                if not stop.is_set():
-                    raise RuntimeError("camera closed the event stream")
+                log.info("Bay %s: listening to camera motion events (ONVIF)", self.bay_id)
+                cam_motion = False
+                renew_at = time.time() + 30
+                while not stop.is_set():
+                    txt = self._soap(sess, sub, f"{ev}/PullPointSubscription/PullMessagesRequest",
+                                     "<tev:PullMessages><tev:Timeout>PT2S</tev:Timeout>"
+                                     "<tev:MessageLimit>32</tev:MessageLimit></tev:PullMessages>", 10)
+                    for mm in self._MSG_RE.finditer(txt):
+                        blk = mm.group(0)
+                        t = self._TOPIC_RE.search(blk)
+                        topic = t.group(1) if t else ""
+                        if "CellMotionDetector/Motion" in topic:
+                            v = re.search(r'Name="IsMotion"\s+Value="(\w+)"', blk)
+                        elif "VideoSource/MotionAlarm" in topic:
+                            v = re.search(r'Name="State"\s+Value="(\w+)"', blk)
+                        else:
+                            continue
+                        if v:
+                            cam_motion = v.group(1).lower() == "true"
+                    now = time.time()
+                    self.raw_motion_until = now + 3.0 if cam_motion else 0.0
+                    self.level = 1.0 if cam_motion else 0.0
+                    if now >= renew_at:
+                        self._soap(sess, sub, "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/RenewRequest",
+                                   "<wsnt:Renew><wsnt:TerminationTime>PT60S</wsnt:TerminationTime></wsnt:Renew>", 10)
+                        renew_at = now + 30
             except Exception as e:  # noqa: BLE001
                 if not stop.is_set():
                     self.error = f"camera motion: {e}"
                     log.warning("Bay %s: %s (retry in 10 s)", self.bay_id, self.error)
             finally:
+                if sub:
+                    try:
+                        self._soap(sess, sub, "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest",
+                                   "<wsnt:Unsubscribe/>", 3)
+                    except Exception:  # noqa: BLE001
+                        pass
                 self._resp = None
                 self.connected = False
+                self.level = 0.0
+                self.raw_motion_until = 0.0
                 sess.close()
             stop.wait(10)
 

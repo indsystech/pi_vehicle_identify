@@ -55,7 +55,7 @@ bays:
     # Auto Process: capture + process automatically when movement is seen (toggle on the dashboard).
     auto_process:
       enabled: false               # switched from the dashboard; saved here
-      source: "pi"                 # pi (Pi watches the sub-stream inside the ROI) | camera (camera's own motion detection via ISAPI)
+      source: "pi"                 # pi (Pi watches the sub-stream inside the ROI) | camera (camera motion detection via ONVIF)
       trigger_on: "start"          # start = capture once movement is confirmed | stop = capture when movement ends (vehicle at rest)
       settle_s: 1.0                # movement must last this long to count
       quiet_s: 3.0                 # episode ends after this long without movement
@@ -64,7 +64,8 @@ bays:
       pi_analyze_fps: 5.0
       pi_pixel_threshold: 25       # grey-level change per pixel (0-255)
       pi_min_area: 0.02            # fraction of ROI that must change (0.02 = 2 %)
-      camera_scheme: "https"       # camera source: this camera redirects http -> https
+      onvif_username: "onvif"      # camera source: ONVIF user (Network > Advanced Settings > ONVIF)
+      onvif_password: "Indsys@2026"
 
   - id: 2
     name: "Dock Bay 2"
